@@ -66,6 +66,11 @@ lists dotted keys, such as `payload.runtime.appsync`, that are deleted after the
 is gone from the merged profile and board values together, so a board list that would replace a
 profile list belongs in the override of the profile that uses it.
 
+`board.toml` `[variants."<name>"]` holds the board values that differ for one hardware variant, such as the memory
+size. The table has the layout of `board.toml`, `os_overrides` included. `--variant <name>` merges it over the board
+before the OS profile's overrides; without the option the board is used as written. Give a variant its own
+`board.name` to keep its outputs apart.
+
 ## board.toml
 
 ### [board]

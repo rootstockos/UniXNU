@@ -57,6 +57,14 @@ def load(ctx, allow_fetch=False):
     result = {}
     for path in ctx.profile_files:
         result = merge(result, load_toml(path))
+    # board.toml [variants."<name>"] holds the board values that differ for one hardware variant (memory and storage size). It has
+    # the layout of board.toml, os_overrides included, and is merged over the board before the OS profile's overrides are taken.
+    variants = result.pop('variants', {})
+    variant = getattr(ctx.args, 'variant', None)
+    if variant:
+        if variant not in variants:
+            raise Error(f'--variant {variant}: board.toml has {", ".join(sorted(variants)) or "no variants"}')
+        result = merge(result, variants[variant])
     # board.toml [os_overrides."<profile>"] holds the board values that differ for one OS profile (kernel archives, kernel
     # arguments); the table of the selected profile is merged over the board, the others are dropped.
     overrides = result.pop('os_overrides', {})

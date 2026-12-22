@@ -18,6 +18,7 @@ def common():
     p = argparse.ArgumentParser(add_help=False)
     p.add_argument('--config', metavar='FILE', help='local build inputs (default: unixnu.local.toml in the UniXNU checkout)')
     p.add_argument('-D', '--device', metavar='DIR', help='device repository (remembered; or UNIXNU_DEVICE)')
+    p.add_argument('--variant', metavar='NAME', help='hardware variant for this run: a [variants."NAME"] table of board.toml (default: the board as written)')
     p.add_argument('--os', metavar='VERSION', help='OS profile for this run: 17, 26, 27, macos-27 or a profiles/os directory name (default: the board\'s os_profile)')
     p.add_argument('--out', metavar='DIR', help='output root (default: out/ here, or UNIXNU_OUT)')
     p.add_argument('-j', '--jobs', type=int, help='parallel jobs')
