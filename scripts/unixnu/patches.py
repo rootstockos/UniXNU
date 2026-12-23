@@ -31,6 +31,15 @@ def plan(ctx, modules):
             if path in result:
                 raise Error(f'patch appears twice in the selected series: {path}')
             result.append(path)
+    # Lab images only: patches of one hand-made build, after the board's own (a device's scripts/make-lab-driver-patch.py makes one).
+    extra = os.environ.get('UNIXNU_EXTRA_PATCHES', '').split(os.pathsep)
+    if any(extra) and (os.environ.get('CI') or os.environ.get('GITHUB_ACTIONS')):
+        raise Error('UNIXNU_EXTRA_PATCHES is for lab images built by hand, not for CI')
+    for path in (Path(name).resolve() for name in extra if name):
+        if not path.is_file():
+            raise Error(f'UNIXNU_EXTRA_PATCHES: patch missing: {path}')
+        log(f'kernel: LAB IMAGE, extra patch {path}')
+        result.append(path)
     return result
 
 

@@ -8,12 +8,15 @@ Inputs that are not in a repository are options: the prelinked kernel (default: 
 "build kernel"), --trust-cache, --data-ramdisk and the platform seed --unique-chip-id.
 The volume is written with mtools, without mounting, so it is the same on every run.
 """
+import copy
 import hashlib
 import json
 import os
 import re
 import shutil
+import struct
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 
 from . import kernel as kernel_step
@@ -52,6 +55,32 @@ def check_args(arguments):
     if len(line) > 1000:
         raise Error(f'the kernel command line is {len(line)} bytes; the limit is 1000')
     return line
+
+
+def scaled_display(board, arguments):
+    """The board with the screen's values that count in the picture's own pixels or points, for a picture of another size than the panel's
+    (ui-points=<points across>, offline-legacy-unit-scale pixels each). The board states them for a picture of the panel's own size,
+    [payload.display] panel_width across: /chosen display-dot-pitch (dots per inch) and /product display-corner-radius (points, a fraction
+    of two u32). Without ui-points nothing changes."""
+    values = dict(item.split('=', 1) for item in arguments if '=' in item)
+    points = int(values.get('ui-points', '0'), 0)
+    if not points:
+        return board
+    panel = board.get('payload', {}).get('display', {}).get('panel_width')
+    if not panel:
+        raise Error('ui-points needs panel_width in board.toml [payload.display]')
+    factor = Fraction(points * int(values.get('offline-legacy-unit-scale', '2'), 0), panel)
+    board = copy.deepcopy(board)
+    adt = board.get('adt', {})
+    chosen, product = adt.get('chosen', {}).get('u32', {}), adt.get('product', {}).get('bytes', {})
+    if chosen.get('display-dot-pitch'):
+        chosen['display-dot-pitch'] = round(chosen['display-dot-pitch'] * factor)
+        log(f'ui-points={points}: display-dot-pitch {chosen["display-dot-pitch"]}')
+    if product.get('display-corner-radius'):
+        radius = Fraction(*struct.unpack('<II', bytes.fromhex(product['display-corner-radius']))) * factor
+        product['display-corner-radius'] = struct.pack('<II', radius.numerator, radius.denominator).hex()
+        log(f'ui-points={points}: display-corner-radius {radius} = {float(radius):.2f} points')
+    return board
 
 
 def check_data_input(ctx, data):
@@ -133,6 +162,18 @@ def skip_setup_seed(ctx, base, tool_path, tool_args=()):
     return seed
 
 
+def check_live_kernel(kernel, marks):
+    """Lab images: with UNIXNU_LIVE_ACCESS the image gets the live tools, but their kernel side is there only if the kernel was built
+    for them too, and a kernel without it builds and starts without a word. marks: what the board's lab kernel contains."""
+    if not os.environ.get('UNIXNU_LIVE_ACCESS'):
+        return
+    data = Path(kernel).read_bytes()
+    missing = [mark for mark in marks if mark.encode() not in data]
+    if missing:
+        raise Error(f'UNIXNU_LIVE_ACCESS is set, but {kernel} was built without: {", ".join(missing)}. Build the kernel again with '
+                    'UNIXNU_LIVE_ACCESS (and UNIXNU_EXTRA_PATCHES for the lab patches) set')
+
+
 def build(ctx, kernel=None):
     log('payload')
     spec = ctx.board.get('payload')
@@ -142,6 +183,7 @@ def build(ctx, kernel=None):
     kernel = expand(kernel or getattr(args, 'kernel', None) or ctx.work / 'kernel/kernel.macho')
     if not kernel.is_file():
         raise Error(f'kernel not found: {kernel}; run "unixnu build kernel" or pass --kernel FILE')
+    check_live_kernel(kernel, spec.get('live_kernel_marks', []))
     extra = list(getattr(args, 'kernel_arg', None) or [])
     # An extra NAME=VALUE replaces the board's argument of the same name. The extra arguments come first: a run's own switches
     # (autoreset above all, which brings an unattended run back to fastboot) are the last to go if the line is ever cut short.
@@ -230,7 +272,7 @@ def build(ctx, kernel=None):
         from .devicetree import compile_hardware, generate
         dtb = compile_hardware(ctx)
         (payloads / 'kernel.macho.adt').write_bytes(generate(
-            dtb, ctx.board, unique_chip_id=seed, data=bool(data), trust=bool(trust), addon=bool(addon),
+            dtb, scaled_display(ctx.board, arguments), unique_chip_id=seed, data=bool(data), trust=bool(trust), addon=bool(addon),
             root_policies=bool(policies)))
     else:
         command = ['python3', ctx.tree / adt['tool'], '--output', payloads / 'kernel.macho.adt', '--dram-size', str(spec['dram_size'])]
