@@ -8,12 +8,15 @@ Inputs that are not in a repository are options: the prelinked kernel (default: 
 "build kernel"), --trust-cache, --data-ramdisk and the platform seed --unique-chip-id.
 The volume is written with mtools, without mounting, so it is the same on every run.
 """
+import copy
 import hashlib
 import json
 import os
 import re
 import shutil
+import struct
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 
 from . import kernel as kernel_step
@@ -52,6 +55,32 @@ def check_args(arguments):
     if len(line) > 1000:
         raise Error(f'the kernel command line is {len(line)} bytes; the limit is 1000')
     return line
+
+
+def scaled_display(board, arguments):
+    """The board with the screen's values that count in the picture's own pixels or points, for a picture of another size than the panel's
+    (ui-points=<points across>, offline-legacy-unit-scale pixels each). The board states them for a picture of the panel's own size,
+    [payload.display] panel_width across: /chosen display-dot-pitch (dots per inch) and /product display-corner-radius (points, a fraction
+    of two u32). Without ui-points nothing changes."""
+    values = dict(item.split('=', 1) for item in arguments if '=' in item)
+    points = int(values.get('ui-points', '0'), 0)
+    if not points:
+        return board
+    panel = board.get('payload', {}).get('display', {}).get('panel_width')
+    if not panel:
+        raise Error('ui-points needs panel_width in board.toml [payload.display]')
+    factor = Fraction(points * int(values.get('offline-legacy-unit-scale', '2'), 0), panel)
+    board = copy.deepcopy(board)
+    adt = board.get('adt', {})
+    chosen, product = adt.get('chosen', {}).get('u32', {}), adt.get('product', {}).get('bytes', {})
+    if chosen.get('display-dot-pitch'):
+        chosen['display-dot-pitch'] = round(chosen['display-dot-pitch'] * factor)
+        log(f'ui-points={points}: display-dot-pitch {chosen["display-dot-pitch"]}')
+    if product.get('display-corner-radius'):
+        radius = Fraction(*struct.unpack('<II', bytes.fromhex(product['display-corner-radius']))) * factor
+        product['display-corner-radius'] = struct.pack('<II', radius.numerator, radius.denominator).hex()
+        log(f'ui-points={points}: display-corner-radius {radius} = {float(radius):.2f} points')
+    return board
 
 
 def check_data_input(ctx, data):
@@ -243,7 +272,7 @@ def build(ctx, kernel=None):
         from .devicetree import compile_hardware, generate
         dtb = compile_hardware(ctx)
         (payloads / 'kernel.macho.adt').write_bytes(generate(
-            dtb, ctx.board, unique_chip_id=seed, data=bool(data), trust=bool(trust), addon=bool(addon),
+            dtb, scaled_display(ctx.board, arguments), unique_chip_id=seed, data=bool(data), trust=bool(trust), addon=bool(addon),
             root_policies=bool(policies)))
     else:
         command = ['python3', ctx.tree / adt['tool'], '--output', payloads / 'kernel.macho.adt', '--dram-size', str(spec['dram_size'])]
