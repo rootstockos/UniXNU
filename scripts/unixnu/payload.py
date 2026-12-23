@@ -133,6 +133,18 @@ def skip_setup_seed(ctx, base, tool_path, tool_args=()):
     return seed
 
 
+def check_live_kernel(kernel, marks):
+    """Lab images: with UNIXNU_LIVE_ACCESS the image gets the live tools, but their kernel side is there only if the kernel was built
+    for them too, and a kernel without it builds and starts without a word. marks: what the board's lab kernel contains."""
+    if not os.environ.get('UNIXNU_LIVE_ACCESS'):
+        return
+    data = Path(kernel).read_bytes()
+    missing = [mark for mark in marks if mark.encode() not in data]
+    if missing:
+        raise Error(f'UNIXNU_LIVE_ACCESS is set, but {kernel} was built without: {", ".join(missing)}. Build the kernel again with '
+                    'UNIXNU_LIVE_ACCESS (and UNIXNU_EXTRA_PATCHES for the lab patches) set')
+
+
 def build(ctx, kernel=None):
     log('payload')
     spec = ctx.board.get('payload')
@@ -142,6 +154,7 @@ def build(ctx, kernel=None):
     kernel = expand(kernel or getattr(args, 'kernel', None) or ctx.work / 'kernel/kernel.macho')
     if not kernel.is_file():
         raise Error(f'kernel not found: {kernel}; run "unixnu build kernel" or pass --kernel FILE')
+    check_live_kernel(kernel, spec.get('live_kernel_marks', []))
     extra = list(getattr(args, 'kernel_arg', None) or [])
     # An extra NAME=VALUE replaces the board's argument of the same name. The extra arguments come first: a run's own switches
     # (autoreset above all, which brings an unattended run back to fastboot) are the last to go if the line is ever cut short.
