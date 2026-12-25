@@ -26,10 +26,10 @@
 #include <libkern/c++/OSIterator.h>
 
 // [0] stage (1 RTC node found, 2 arbiter mapped, 3 APID found, 4 counter running, 5 published; negative:
-// the step that failed), [1] arbiter version, [2] APID, [3] last counter, [4] reads, [5] failed reads,
-// [6] last arbiter status.
+// the step that failed), [1] arbiter version, [2] APID, [3] last counter, [4] readings, [5] reads that failed
+// or did not fit the one before, [6] last arbiter status, [7] reads whose Done never went away.
 extern "C" {
-volatile int32_t qcom_pmic_rtc_stats[7] = {};
+volatile int32_t qcom_pmic_rtc_stats[8] = {};
 }
 
 namespace {
@@ -38,6 +38,7 @@ constexpr uint32_t kFeatures = 0x04, kFeaturesApids = 0x7ff;
 constexpr uint32_t kCmd = 0x00, kStatus = 0x08, kRdata0 = 0x18;
 constexpr uint32_t kOpExtReadLong = 1;
 constexpr uint32_t kStatusDone = 1u << 0, kStatusErrors = 0xeu;   // failed, denied, dropped
+constexpr unsigned kPolls = 1000, kStandingDone = 20, kCounterReads = 5;
 constexpr uint8_t kRtcCtrl = 0x46, kRtcRead = 0x48, kRtcEnable = 1u << 7;
 
 struct Layout {
@@ -197,14 +198,23 @@ int QcomPmicRtc::findApid (uint32_t ppid, uint32_t ee, const Layout &layout)
 }
 
 // count bytes (1..4) from base + reg, little-endian. 0, or the failing arbiter status (-1 on timeout).
+// The status names neither the command nor the length it belongs to, so a Done of the read before, with that
+// read's data behind it, would pass for this one. A transfer takes some microseconds: Done counts once it was
+// seen cleared after the command, or when it is still there kStandingDone looks later.
 int QcomPmicRtc::read (uint8_t reg, uint8_t count, uint32_t *value)
 {
   IOLockLock (lock_);
   channel_[kCmd / 4] = (kOpExtReadLong << 27) | ((uint32_t)(uint8_t)(base_ + reg) << 4) | ((count - 1u) & 7u);
   int result = -1;
-  for (unsigned poll = 0; poll < 1000; ++poll) {
+  bool cleared = false;
+  for (unsigned poll = 0; poll < kPolls; ++poll) {
     uint32_t status = channel_[kStatus / 4];
-    if (status & kStatusDone) {
+    if (!(status & kStatusDone)) {
+      cleared = true;
+    } else if (cleared || poll >= kStandingDone) {
+      if (!cleared) {
+        qcom_pmic_rtc_stats[7] = qcom_pmic_rtc_stats[7] + 1;
+      }
       result = (status & kStatusErrors) ? (int)status : 0;
       break;
     }
@@ -222,21 +232,33 @@ int QcomPmicRtc::read (uint8_t reg, uint8_t count, uint32_t *value)
   return result;
 }
 
-// The counter, read as rtc-pm8xxx reads it: all four bytes, then the low byte again; a smaller low byte
-// means a carry between the two reads, so the four bytes are read once more.
+// The counter counts only when two reads in a row agree or are one second apart; that also covers a carry
+// between the four bytes. rtc-pm8xxx reads the low byte once more instead, but here nothing may leave a
+// one-byte answer behind that looks like a counter. After kCounterReads reads there is no reading.
 bool QcomPmicRtc::counter (uint32_t *seconds)
 {
-  uint32_t value = 0, low = 0;
-  if (read (kRtcRead, 4, &value) != 0 || read (kRtcRead, 1, &low) != 0) {
-    return false;
+  uint32_t last = 0, value = 0;
+  bool paired = false;
+  for (unsigned tries = 0; tries < kCounterReads; ++tries) {
+    if (read (kRtcRead, 4, &value) != 0) {
+      paired = false;
+      continue;
+    }
+    if (paired && value - last <= 1) {
+      qcom_pmic_rtc_stats[3] = (int32_t)value;
+      qcom_pmic_rtc_stats[4] = qcom_pmic_rtc_stats[4] + 1;
+      *seconds = value;
+      return true;
+    }
+    if (paired) {
+      qcom_pmic_rtc_stats[5] = qcom_pmic_rtc_stats[5] + 1;
+      IOLog ("QcomPmicRtc: the counter read %u, then %u\n", last, value);
+    }
+    last = value;
+    paired = true;
   }
-  if (low < (value & 0xff) && read (kRtcRead, 4, &value) != 0) {
-    return false;
-  }
-  qcom_pmic_rtc_stats[3] = (int32_t)value;
-  qcom_pmic_rtc_stats[4] = qcom_pmic_rtc_stats[4] + 1;
-  *seconds = value;
-  return true;
+  IOLog ("QcomPmicRtc: no two reads of the counter agree\n");
+  return false;
 }
 
 bool QcomPmicRtc::start (IOService *provider)
